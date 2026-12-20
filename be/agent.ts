@@ -19,7 +19,7 @@ function getOpenAI() {
   return _openai;
 }
 
-const MODEL = process.env.OPENAI_MODEL?.trim() || "gpt-5";
+const MODEL = process.env.OPENAI_MODEL?.trim() || "gpt-6-luna";
 export const MODEL_DISPLAY_NAME = MODEL.split(/[-_/]+/)
   .filter(Boolean)
   .map((part) => {
@@ -426,8 +426,10 @@ export async function publishChanges(
     const defaultRef = defaultRefResult.stdout.trim() || "origin/main";
     const defaultBranch = defaultRef.replace(/^origin\//, "");
     await run(`git check-ref-format --branch '${defaultBranch}'`);
+
     // ls-remote returns commit IDs without downloading their Git objects. Fetch
     // into private refs before using those commits in rev-list/rev-parse ranges.
+
     const baseRef = "refs/quill/publish-base";
     await run(
       `git fetch --no-tags origin '+refs/heads/${defaultBranch}:${baseRef}'`,
@@ -442,10 +444,12 @@ export async function publishChanges(
       (currentBranch && currentBranch !== defaultBranch
         ? currentBranch
         : `quill-agent-${taskSlug}-${Date.now()}`);
+
     // Git refs cannot have both `agent` and `agent/<name>`: the former is a
     // file-like ref while the latter needs it to be a directory. Older Quill
     // sessions used the nested form, so move those sessions to a flat branch
     // name when the existing `agent` branch causes the namespace conflict.
+
     const agentRoot = await run(
       "git ls-remote --heads origin 'refs/heads/agent'",
     );
@@ -498,6 +502,7 @@ export async function publishChanges(
 
       // The branch already has a real commit on GitHub. Reuse it to create a
       // missing PR instead of treating a clean sandbox as a failed retry.
+
       commitSha = remoteSha;
       pushed = true;
       log(
@@ -604,6 +609,7 @@ export async function publishChanges(
 
 // The agent loop. Callers set session.status = 'running' and save BEFORE calling this,
 // and should call it without await (it takes minutes): void runAgent(session)
+
 export async function runAgent(session: Session, parentSignal?: AbortSignal) {
   const controller = parentSignal ? null : new AbortController();
   const signal = parentSignal ?? controller!.signal;
@@ -656,14 +662,18 @@ export async function runAgent(session: Session, parentSignal?: AbortSignal) {
         classifiedUserText = userText;
       }
       finalTurnIsRepositoryTask = userIntent === "repository_task";
+
       // If this is a repository task and no sandbox exists yet, begin provisioning
       // it in the background immediately — in parallel with the LLM call — so that
       // by the time the model responds (and possibly calls ask_user to gather more
       // info), the sandbox is already being prepared and will be ready sooner.
+
       if (userIntent === "repository_task" && !session.sandboxId && !sandboxPromise) {
         sandboxPromise = ensureSessionSandbox(session);
+
         // Swallow errors here; they will surface again when we await the promise
         // at the point where the sandbox is actually needed.
+
         sandboxPromise.catch(() => {});
       }
 
@@ -827,6 +837,7 @@ export async function runAgent(session: Session, parentSignal?: AbortSignal) {
     // repository task even when the model needs more details and only asks a
     // follow-up question. Do not start GitHub publication unless it actually
     // used repository tools during this turn.
+    
     if (finalTurnIsRepositoryTask && repositoryToolsExecuted) {
       if (signal.aborted) throw signal.reason;
       if (summary.trim()) {

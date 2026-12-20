@@ -1,5 +1,5 @@
 // Share the same configured backend URL as the rest of the frontend.
-import { API_BASE_URL, getInstallationId } from "@/lib/api";
+import { API_BASE_URL, getInstallationId, logoutOnAuthError } from "@/lib/api";
 const API_BASE = API_BASE_URL;
 
 const ROUTES = {
@@ -71,7 +71,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     },
   });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+  if (!res.ok) {
+    logoutOnAuthError(res.status, body?.error);
+    throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
+  }
   return body as T;
 }
 

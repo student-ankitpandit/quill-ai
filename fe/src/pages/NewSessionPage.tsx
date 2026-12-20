@@ -39,6 +39,7 @@ export default function NewSession({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [planUsage, setPlanUsage] = useState<PlanUsage | null>(null);
+  const [planUsageError, setPlanUsageError] = useState("");
   const [listening, setListening] = useState(false);
   const taskInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [voiceSupported] = useState(
@@ -87,9 +88,19 @@ export default function NewSession({
     void loadRepos();
   }, [loadRepos]);
 
-  useEffect(() => {
-    void getPlanUsage().then(setPlanUsage).catch(() => setPlanUsage(null));
+  const loadPlanUsage = useCallback(() => {
+    setPlanUsageError("");
+    void getPlanUsage()
+      .then(setPlanUsage)
+      .catch((e: any) => {
+        setPlanUsage(null);
+        setPlanUsageError(e?.message || "Could not check your plan.");
+      });
   }, []);
+
+  useEffect(() => {
+    loadPlanUsage();
+  }, [loadPlanUsage]);
 
   useEffect(() => {
     const refreshWhenReturning = () => void loadRepos(true);
@@ -192,7 +203,32 @@ export default function NewSession({
   const canSubmit = !busy && !!repo && task.trim().length > 0 && !!planUsage?.active && planUsage.remaining > 0;
 
   async function submit() {
-    if (!canSubmit) return;
+    if (busy) return;
+    if (!task.trim()) {
+      setError("Describe a bug to fix or a change to make.");
+      taskInputRef.current?.focus();
+      return;
+    }
+    if (!repo) {
+      setError("Choose a repository first.");
+      return;
+    }
+    if (planUsageError) {
+      setError(planUsageError);
+      return;
+    }
+    if (!planUsage) {
+      setError("Still checking your plan. Please try again in a moment.");
+      return;
+    }
+    if (!planUsage.active || planUsage.remaining <= 0) {
+      setError(
+        planUsage.plan === "free"
+          ? "You’ve used all 5 free credits. Choose a paid plan to continue."
+          : "You’ve used all credits in your current plan period. Choose a plan to continue.",
+      );
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -237,8 +273,10 @@ export default function NewSession({
         Pick a repository, describe the change, and Quill opens a pull request.
       </p>
       <p className="plan-usage">
-        {!planUsage
-          ? "Checking your plan…"
+        {planUsageError
+          ? <>{planUsageError} <button type="button" className="btn-link" onClick={loadPlanUsage}>Retry</button></>
+          : !planUsage
+            ? "Checking your plan…"
           : !planUsage.active
             ? <>An active plan is required to start a session. <a href="/#pricing">View plans</a>.</>
             : planUsage.plan === "free"
@@ -302,8 +340,9 @@ export default function NewSession({
           )}
           <button
             className="btn btn-primary"
+            type="button"
             onClick={submit}
-            disabled={!canSubmit}
+            disabled={busy}
           >
             {busy ? "Starting…" : "Start session"}
           </button>

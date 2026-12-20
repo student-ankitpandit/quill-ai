@@ -158,9 +158,11 @@ app.get("/api/auth/github", (req, res) => {
       ? req.query.installation_id
       : "";
   const redirectUri = `${configuredBackendOrigin}/api/auth/github/callback`;
+
   // GitHub OAuth expects a space-delimited scope list. Commas are not
   // separators here, so requesting multiple scopes this way can silently
   // leave user:email unavailable to /user/emails.
+
   const scope = "user:email read:user read:org offline_access";
   const state = installationId
     ? `&state=${encodeURIComponent(installationId)}`
@@ -176,6 +178,7 @@ app.get("/api/auth/github/callback", async (req, res) => {
   // GitHub sends the post-installation redirect here with `installation_id`
   // and `setup_action` but WITHOUT an OAuth `code`. Handle that first so we
   // don't bounce the user to an auth error after installing the App.
+
   const returnedInstallationId =
     typeof installation_id === "string" ? installation_id : "";
   if (returnedInstallationId && !code) {
@@ -408,8 +411,10 @@ app.post("/api/reviews/pull-request", authMiddleware, async (req, res) => {
         details: "Credential-like content was detected. Quill withholds its value; rotate it if it is real and remove it from the pull request.",
       };
     });
+
     // Bound the entire review so GitHub pagination or the model cannot leave the
     // UI waiting indefinitely. The same deadline covers both phases.
+
     reviewStage = "ai";
     const review = await reviewPullRequestDiff(
       redactExposedSecrets(diff),
@@ -684,9 +689,11 @@ app.get("/api/auth/profile", async (req, res) => {
             clientId,
             clientSecret,
           );
+
           // GitHub rotates OAuth refresh tokens. Persist the replacement before
           // making another API request so a failed profile lookup cannot leave
           // the old, now-invalid refresh token in storage.
+          
           await storage.setInstallationForUser(
             req.userId,
             stored.installation_id,

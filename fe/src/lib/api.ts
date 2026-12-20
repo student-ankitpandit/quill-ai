@@ -1,3 +1,5 @@
+import { navigate } from "./router";
+
 const PRODUCTION_API_URL = "https://quill-c05l.onrender.com";
 const LOCAL_API_URL = "http://localhost:3001";
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
@@ -113,6 +115,21 @@ function authHeaders(): Record<string, string> {
   return { Authorization: token };
 }
 
+const AUTH_TOKEN_ERRORS = new Set([
+  "Invalid or Expired token",
+  "You're Unauthorized, Please login.",
+]);
+
+export function logoutOnAuthError(status: number, errorMessage?: string) {
+  if (status !== 401 && status !== 403) return;
+  if (errorMessage?.startsWith("Connect the Quill GitHub App")) return;
+  if (errorMessage?.startsWith("The connected GitHub App cannot access")) return;
+  if (status === 403 && errorMessage && !AUTH_TOKEN_ERRORS.has(errorMessage)) return;
+
+  clearAuth();
+  navigate({ page: "landing" });
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(`${BACKEND_URL}${path}`, {
     ...options,
@@ -125,6 +142,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ error: res.statusText }));
+    logoutOnAuthError(res.status, body.error);
     throw new Error(body.error ?? `HTTP ${res.status}`);
   }
 
@@ -276,7 +294,8 @@ export function subscribeToTerminal(
         });
         if (!response.ok) {
           const body = await response.json().catch(() => ({ error: `Terminal stream failed (${response.status})` }));
-          if (response.status === 410 || response.status === 404) {
+          logoutOnAuthError(response.status, body.error);
+          if (response.status === 401 || response.status === 403 || response.status === 410 || response.status === 404) {
             handlers.onError?.(body.error);
             return;
           }
@@ -390,7 +409,9 @@ export function subscribeToSession(
           signal: controller.signal,
         });
         if (!response.ok) {
-          const error = new Error(`Session stream failed (${response.status})`);
+          const body = await response.json().catch(() => ({ error: undefined as string | undefined }));
+          logoutOnAuthError(response.status, body.error);
+          const error = new Error(body.error ?? `Session stream failed (${response.status})`);
           if (response.status >= 400 && response.status < 500 && response.status !== 429) {
             handlers.onError?.(error);
             return;
@@ -548,17 +569,32 @@ export async function exchangeAuthCode(
   return body;
 }
 
-function installationIdFromToken(token = localStorage.getItem("quill_token")): string {
-  if (!token) return "";
+type TokenPayload = {
+  installationId?: unknown;
+  exp?: unknown;
+};
+
+function parseTokenPayload(token = localStorage.getItem("quill_token")): TokenPayload | null {
+  if (!token) return null;
   try {
     const payloadPart = token.split(".")[1];
-    if (!payloadPart) return "";
+    if (!payloadPart) return null;
     const json = atob(payloadPart.replace(/-/g, "+").replace(/_/g, "/"));
-    const payload = JSON.parse(json) as { installationId?: unknown };
-    return String(payload.installationId ?? "").trim();
+    return JSON.parse(json) as TokenPayload;
   } catch {
-    return "";
+    return null;
   }
+}
+
+function isTokenExpired(token = localStorage.getItem("quill_token")): boolean {
+  const payload = parseTokenPayload(token);
+  if (!payload) return true;
+  return typeof payload.exp === "number" && payload.exp * 1000 <= Date.now();
+}
+
+function installationIdFromToken(token = localStorage.getItem("quill_token")): string {
+  const payload = parseTokenPayload(token);
+  return payload ? String(payload.installationId ?? "").trim() : "";
 }
 
 export function saveAuth(token: string, installationId?: string) {
@@ -578,7 +614,13 @@ export function clearAuth() {
 }
 
 export function isLoggedIn(): boolean {
-  return !!localStorage.getItem("quill_token");
+  const token = localStorage.getItem("quill_token");
+  if (!token) return false;
+  if (isTokenExpired(token)) {
+    clearAuth();
+    return false;
+  }
+  return true;
 }
 
 export function getInstallationId(): string | null {
@@ -625,6 +667,8 @@ async function requestInstallationResolution(): Promise<InstallationResolution> 
   });
 
   if (res.status === 401 || res.status === 403) {
+    const body = await res.json().catch(() => ({ error: undefined as string | undefined }));
+    logoutOnAuthError(res.status, body.error);
     return { status: "unauthenticated" };
   }
   if (res.status >= 500 || res.status === 429) {
