@@ -115,9 +115,6 @@ export function LandingPage() {
             </span>
             <span>quill</span>
           </a>
-          <span className="home-beta-tag">
-            Beta
-          </span>
         </div>
         <div className="home-nav-links">
           <a href="#workflow">How it works</a>
