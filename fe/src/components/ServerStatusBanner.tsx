@@ -97,7 +97,7 @@ export function ServerStatusBanner({ theme = "dark" }: ServerStatusBannerProps) 
               <button
                 type="button"
                 className="server-status-btn server-status-btn-primary"
-                onClick={() => void checkServerHealth({ force: true, showImmediately: true })}
+                onClick={() => void checkServerHealth({ force: true, showImmediately: true, freshTimer: true })}
               >
                 Retry
               </button>

@@ -149,7 +149,7 @@ export function ServerWakeScreen({
             <button
               type="button"
               className="server-wake-btn server-wake-btn-primary"
-              onClick={() => void checkServerHealth({ force: true, showImmediately: true })}
+              onClick={() => void checkServerHealth({ force: true, showImmediately: true, freshTimer: true })}
             >
               Retry
             </button>

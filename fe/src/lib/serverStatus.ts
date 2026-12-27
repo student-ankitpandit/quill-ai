@@ -18,6 +18,13 @@ export interface ServerStatusSnapshot {
 }
 
 const LAST_HEALTHY_STORAGE_KEY = "quill_server_last_healthy_at";
+const WAKE_STATE_STORAGE_KEY = "quill_server_wake_state";
+
+interface StoredWakeState {
+  startedAt: number;
+  state: "starting" | "unreachable";
+  failedAt: number | null;
+}
 
 // Render free-tier web services spin down after ~15 minutes of inactivity.
 // Re-check proactively after 10 minutes without a healthy response.
@@ -26,9 +33,7 @@ export const SERVER_IDLE_SLEEP_MS = 10 * 60 * 1000;
 const COLD_START_GRACE_MS = 1_200;
 const WARM_CHECK_GRACE_MS = 2_500;
 const HEALTH_REQUEST_TIMEOUT_MS = 8_000;
-const LOCAL_MAX_WAIT_MS = 20_000;
-const PROD_MAX_WAIT_MS = 120_000;
-const MAX_WAIT_MS = IS_LOCAL_HOST ? LOCAL_MAX_WAIT_MS : PROD_MAX_WAIT_MS;
+const MAX_WAIT_MS = 60_000;
 const RECOVERED_BANNER_MS = 3_500;
 const RETRY_BASE_DELAY_MS = 1_500;
 const RETRY_MAX_DELAY_MS = 3_000;
@@ -56,11 +61,67 @@ function writeStoredLastHealthyAt(timestamp: number): void {
   }
 }
 
+function readActiveStoredWakeState(now = Date.now()): StoredWakeState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(WAKE_STATE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredWakeState>;
+    if (
+      typeof parsed.startedAt !== "number" ||
+      !Number.isFinite(parsed.startedAt) ||
+      parsed.startedAt <= 0 ||
+      parsed.startedAt > now + 5_000
+    ) {
+      return null;
+    }
+    if (parsed.state !== "starting" && parsed.state !== "unreachable") {
+      return null;
+    }
+    // Discard stale wake attempts so a brand-new visit starts fresh.
+    if (parsed.state === "starting" && now - parsed.startedAt >= MAX_WAIT_MS) {
+      window.localStorage.removeItem(WAKE_STATE_STORAGE_KEY);
+      return null;
+    }
+    return {
+      startedAt: parsed.startedAt,
+      state: parsed.state,
+      failedAt:
+        typeof parsed.failedAt === "number" && Number.isFinite(parsed.failedAt)
+          ? parsed.failedAt
+          : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredWakeState(wakeState: StoredWakeState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(WAKE_STATE_STORAGE_KEY, JSON.stringify(wakeState));
+  } catch {
+    // Ignore storage quota or privacy mode errors.
+  }
+}
+
+function clearStoredWakeState(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(WAKE_STATE_STORAGE_KEY);
+  } catch {
+    // Ignore storage quota or privacy mode errors.
+  }
+}
+
+const initialStoredWake = readActiveStoredWakeState();
+const initialStarting = initialStoredWake?.state === "starting" ? initialStoredWake : null;
+
 let snapshot: ServerStatusSnapshot = {
-  state: "unknown",
+  state: initialStarting ? "starting" : "unknown",
   justRecovered: false,
   initialReady: false,
-  startedAt: null,
+  startedAt: initialStarting?.startedAt ?? null,
   lastHealthyAt: readStoredLastHealthyAt(),
   failedAt: null,
   attempt: 0,
@@ -138,8 +199,15 @@ function createAttemptSignal(
   };
 }
 
-function markUnreachable(token: number, startedAt: number): void {
+function markUnreachable(
+  token: number,
+  startedAt: number,
+  options: { broadcast?: boolean; failedAt?: number } = {},
+): void {
   if (token !== loopToken) return;
+  const broadcast = options.broadcast ?? true;
+  const effectiveStartedAt = snapshot.startedAt ?? startedAt;
+  const failedAt = options.failedAt ?? Date.now();
   clearTimers();
   loopToken += 1;
   if (activeAbortController) {
@@ -148,11 +216,18 @@ function markUnreachable(token: number, startedAt: number): void {
   }
   activeLoop = null;
   activeCheckStartedAt = null;
+  if (broadcast) {
+    writeStoredWakeState({
+      startedAt: effectiveStartedAt,
+      state: "unreachable",
+      failedAt,
+    });
+  }
   emit({
     state: "unreachable",
-    failedAt: Date.now(),
+    failedAt,
     dismissed: false,
-    startedAt: snapshot.startedAt ?? startedAt,
+    startedAt: effectiveStartedAt,
   });
 }
 
@@ -173,9 +248,15 @@ export function isNetworkError(error: unknown): boolean {
   return false;
 }
 
-export function markServerHealthy(): void {
-  const now = Date.now();
-  writeStoredLastHealthyAt(now);
+export function markServerHealthy(
+  options: { broadcast?: boolean; timestamp?: number } = {},
+): void {
+  const broadcast = options.broadcast ?? true;
+  const now = options.timestamp ?? Date.now();
+  if (broadcast) {
+    writeStoredLastHealthyAt(now);
+    clearStoredWakeState();
+  }
 
   const wasInitialBoot = !snapshot.initialReady;
   const wasShowingIssue =
@@ -268,6 +349,8 @@ export function beginLoginRedirect(url: string): void {
 export function checkServerHealth(options: {
   force?: boolean;
   showImmediately?: boolean;
+  sharedStartedAt?: number;
+  freshTimer?: boolean;
 } = {}): Promise<boolean> {
   if (typeof window === "undefined") {
     return Promise.resolve(false);
@@ -281,11 +364,29 @@ export function checkServerHealth(options: {
       markUnreachable(loopToken, activeCheckStartedAt);
       return Promise.resolve(false);
     }
+    if (
+      typeof options.sharedStartedAt === "number" &&
+      activeCheckStartedAt !== null &&
+      options.sharedStartedAt < activeCheckStartedAt
+    ) {
+      activeCheckStartedAt = options.sharedStartedAt;
+      if (deadlineTimer !== null) {
+        clearTimeout(deadlineTimer);
+      }
+      const remaining = Math.max(0, MAX_WAIT_MS - (Date.now() - options.sharedStartedAt));
+      const tokenSnapshot = loopToken;
+      deadlineTimer = setTimeout(() => {
+        markUnreachable(tokenSnapshot, options.sharedStartedAt!);
+      }, remaining);
+      emit({ startedAt: options.sharedStartedAt });
+    }
     if (options.showImmediately && snapshot.state !== "starting") {
       clearTimers();
+      const startedAt = snapshot.startedAt ?? activeCheckStartedAt ?? Date.now();
+      writeStoredWakeState({ startedAt, state: "starting", failedAt: null });
       emit({
         state: "starting",
-        startedAt: snapshot.startedAt ?? Date.now(),
+        startedAt,
         failedAt: null,
         dismissed: false,
       });
@@ -303,17 +404,33 @@ export function checkServerHealth(options: {
   const currentToken = ++loopToken;
   const controller = new AbortController();
   activeAbortController = controller;
-  const checkStartedAt = Date.now();
+  const now = Date.now();
+  const storedWake = options.freshTimer ? null : readActiveStoredWakeState(now);
+  const sharedStart =
+    options.sharedStartedAt ??
+    (storedWake?.state === "starting" ? storedWake.startedAt : undefined);
+  const checkStartedAt =
+    typeof sharedStart === "number" && now - sharedStart < MAX_WAIT_MS
+      ? sharedStart
+      : now;
+  const adoptingSharedTimer = checkStartedAt < now;
   activeCheckStartedAt = checkStartedAt;
   const isInitialBoot = !snapshot.initialReady;
   const graceMs =
-    options.showImmediately || isInitialBoot
+    options.showImmediately || isInitialBoot || adoptingSharedTimer
       ? 0
-      : isServerLikelySleeping(checkStartedAt)
+      : isServerLikelySleeping(now)
         ? COLD_START_GRACE_MS
         : WARM_CHECK_GRACE_MS;
 
   if (graceMs === 0) {
+    if (options.sharedStartedAt === undefined) {
+      writeStoredWakeState({
+        startedAt: checkStartedAt,
+        state: "starting",
+        failedAt: null,
+      });
+    }
     emit({
       state: "starting",
       startedAt: checkStartedAt,
@@ -332,9 +449,11 @@ export function checkServerHealth(options: {
     graceTimer = setTimeout(() => {
       graceTimer = null;
       if (currentToken !== loopToken) return;
+      const startedAt = snapshot.startedAt ?? checkStartedAt;
+      writeStoredWakeState({ startedAt, state: "starting", failedAt: null });
       emit({
         state: "starting",
-        startedAt: snapshot.startedAt ?? checkStartedAt,
+        startedAt,
         dismissed: false,
       });
     }, graceMs);
@@ -342,9 +461,10 @@ export function checkServerHealth(options: {
 
   // Hard deadline guarantees the wake screen can never spin forever even if a
   // browser throttles background timers or a request hangs.
+  const initialRemainingMs = Math.max(0, MAX_WAIT_MS - (Date.now() - checkStartedAt));
   deadlineTimer = setTimeout(() => {
     markUnreachable(currentToken, checkStartedAt);
-  }, MAX_WAIT_MS);
+  }, initialRemainingMs);
 
   const loop = (async (): Promise<boolean> => {
     let attempt = 0;
@@ -395,9 +515,11 @@ export function checkServerHealth(options: {
           clearTimeout(graceTimer);
           graceTimer = null;
         }
+        const startedAt = snapshot.startedAt ?? checkStartedAt;
+        writeStoredWakeState({ startedAt, state: "starting", failedAt: null });
         emit({
           state: "starting",
-          startedAt: snapshot.startedAt ?? checkStartedAt,
+          startedAt,
           attempt,
           dismissed: false,
         });
@@ -435,12 +557,65 @@ export function startServerWatch(): () => void {
     }
   };
 
+  const syncFromOtherTab = (event: StorageEvent) => {
+    if (event.key === LAST_HEALTHY_STORAGE_KEY && event.newValue) {
+      const timestamp = Number(event.newValue);
+      if (!Number.isFinite(timestamp) || timestamp <= 0) return;
+      if (snapshot.state === "ready" && snapshot.initialReady) {
+        snapshot = { ...snapshot, lastHealthyAt: timestamp };
+        return;
+      }
+      markServerHealthy({ broadcast: false, timestamp });
+      return;
+    }
+
+    if (event.key === WAKE_STATE_STORAGE_KEY && event.newValue) {
+      const incoming = readActiveStoredWakeState();
+      if (!incoming) return;
+      if (incoming.state === "starting") {
+        if (snapshot.state === "unreachable" || !activeLoop) {
+          void checkServerHealth({
+            force: true,
+            showImmediately: true,
+            sharedStartedAt: incoming.startedAt,
+          });
+        } else if (
+          activeCheckStartedAt === null ||
+          incoming.startedAt < activeCheckStartedAt
+        ) {
+          activeCheckStartedAt = incoming.startedAt;
+          if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+          const remaining = Math.max(0, MAX_WAIT_MS - (Date.now() - incoming.startedAt));
+          const tokenSnapshot = loopToken;
+          deadlineTimer = setTimeout(() => {
+            markUnreachable(tokenSnapshot, incoming.startedAt);
+          }, remaining);
+          emit({
+            state: "starting",
+            startedAt: incoming.startedAt,
+            failedAt: null,
+            dismissed: false,
+          });
+        }
+      } else if (incoming.state === "unreachable") {
+        if (snapshot.state !== "ready") {
+          markUnreachable(loopToken, incoming.startedAt, {
+            broadcast: false,
+            failedAt: incoming.failedAt ?? Date.now(),
+          });
+        }
+      }
+    }
+  };
+
   document.addEventListener("visibilitychange", checkOnResume);
   window.addEventListener("focus", checkOnResume);
+  window.addEventListener("storage", syncFromOtherTab);
 
   return () => {
     document.removeEventListener("visibilitychange", checkOnResume);
     window.removeEventListener("focus", checkOnResume);
+    window.removeEventListener("storage", syncFromOtherTab);
     watchInitialized = false;
   };
 }
