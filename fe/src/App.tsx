@@ -90,7 +90,7 @@ function InstallationRequiredPage() {
 function GitHubReconnectPage({ expiredSession = false }: { expiredSession?: boolean }) {
   return (
     <main className="flex min-h-screen items-center justify-center bg-[#0d0e0f] px-6 text-[#eff0f1]">
-      <section className="w-full max-w-lg rounded-2xl border border-white/10 bg-white/[0.03] p-8 text-center shadow-2xl shadow-black/30">
+      <section className="w-full max-w-lg rounded-2xl border border-white/10 bg-white/3 p-8 text-center shadow-2xl shadow-black/30">
         <div className="mx-auto mb-5 grid h-12 w-12 place-items-center rounded-xl border border-orange-400/25 bg-orange-400/10 text-orange-300">
           <Github size={22} />
         </div>
