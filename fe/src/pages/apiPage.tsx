@@ -1,5 +1,6 @@
 // Share the same configured backend URL as the rest of the frontend.
 import { API_BASE_URL, getInstallationId, logoutOnAuthError } from "@/lib/api";
+import { noteRequestFailure, noteRequestSuccess } from "@/lib/serverStatus";
 const API_BASE = API_BASE_URL;
 
 const ROUTES = {
@@ -61,20 +62,28 @@ function authHeaders(): Record<string, string> {
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(API_BASE + path, {
-    ...init,
-    credentials: 'include',
-    headers: {
-      ...authHeaders(),
-      ...(init.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init.headers,
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path, {
+      ...init,
+      credentials: 'include',
+      headers: {
+        ...authHeaders(),
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...init.headers,
+      },
+    });
+  } catch (error) {
+    noteRequestFailure(error);
+    throw error;
+  }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
+    noteRequestFailure(undefined, res.status);
     logoutOnAuthError(res.status, body?.error);
     throw new ApiError(res.status, body?.error ?? `Request failed (${res.status})`);
   }
+  noteRequestSuccess();
   return body as T;
 }
 

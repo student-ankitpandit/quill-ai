@@ -15,8 +15,11 @@ import { PolicyPage } from "./pages/PolicyPage";
 import DashboardPage from "@/pages/DashboardPage";
 import { RightSplitViewPage } from "@/pages/RightSplitView";
 import { QuillMark } from "@/components/QuillMark";
+import { ServerStatusBanner } from "./components/ServerStatusBanner";
+import { ServerWakeScreen } from "./components/ServerWakeScreen";
+import { beginLoginRedirect, startServerWatch } from "@/lib/serverStatus";
 import { Github, ArrowUpRight } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 function AuthCallback({ code }: { code: string }) {
   useEffect(() => {
@@ -102,7 +105,7 @@ function GitHubReconnectPage({ expiredSession = false }: { expiredSession?: bool
         <button
           type="button"
           className="mx-auto mt-7 inline-flex items-center gap-2 rounded-lg bg-[#ff891f] px-5 py-3 text-sm font-semibold text-black transition hover:bg-[#ffa34d]"
-          onClick={() => { window.location.href = getLoginUrl(); }}
+          onClick={() => beginLoginRedirect(getLoginUrl())}
         >
           <Github size={17} /> {expiredSession ? "Sign in with GitHub" : "Reconnect GitHub"}
         </button>
@@ -179,7 +182,7 @@ function InstallationCallback({ installationId }: { installationId: string }) {
     clearQueryParams();
     // Re-authenticate after installation so the backend can verify this
     // installation against the user's own GitHub account.
-    window.location.href = getLoginUrl(installationId);
+    beginLoginRedirect(getLoginUrl(installationId));
   }, [installationId]);
 
   return null;
@@ -187,45 +190,84 @@ function InstallationCallback({ installationId }: { installationId: string }) {
 
 export function App() {
   const route = useRoute();
+  const [wakeScreenDone, setWakeScreenDone] = useState(false);
+  const handleWakeComplete = useCallback(() => setWakeScreenDone(true), []);
+
+  useEffect(() => startServerWatch(), []);
+
+  const bannerTheme =
+    route.page === "landing" || route.page === "policy" ? "light" : "dark";
+
+  if (!wakeScreenDone) {
+    return (
+      <ServerWakeScreen
+        theme={bannerTheme}
+        onComplete={handleWakeComplete}
+      />
+    );
+  }
+
+  let content: ReactNode;
 
   switch (route.page) {
     case "landing":
-      return <LandingPage />;
+      content = <LandingPage />;
+      break;
     case "policy":
-      return <PolicyPage policy={route.policy} />;
+      content = <PolicyPage policy={route.policy} />;
+      break;
     case "dashboard":
       if (!isLoggedIn()) {
         navigate({ page: "landing" });
-        return null;
+        content = null;
+      } else {
+        content = <DashboardGate initialView="new" />;
       }
-      return <DashboardGate initialView="new" />;
+      break;
     case "settings":
       if (!isLoggedIn()) {
         navigate({ page: "landing" });
-        return null;
+        content = null;
+      } else {
+        content = <DashboardGate initialView="settings" />;
       }
-      return <DashboardGate initialView="settings" />;
+      break;
     case "review":
       if (!isLoggedIn()) {
         navigate({ page: "landing" });
-        return null;
+        content = null;
+      } else {
+        content = <DashboardGate initialView="review" />;
       }
-      return <DashboardGate initialView="review" />;
+      break;
     case "session":
       if (!isLoggedIn()) {
         navigate({ page: "landing" });
-        return null;
+        content = null;
+      } else {
+        content = <RightSplitViewPage sessionId={route.sessionId} />;
       }
-      return <RightSplitViewPage sessionId={route.sessionId} />;
+      break;
     case "auth-callback":
-      return <AuthCallback code={route.code} />;
+      content = <AuthCallback code={route.code} />;
+      break;
     case "installation-callback":
-      return <InstallationCallback installationId={route.installationId} />;
+      content = <InstallationCallback installationId={route.installationId} />;
+      break;
     case "auth-error":
-      return <AuthErrorPage reason={route.reason} />;
+      content = <AuthErrorPage reason={route.reason} />;
+      break;
     default:
-      return <LandingPage />;
+      content = <LandingPage />;
+      break;
   }
+
+  return (
+    <>
+      <ServerStatusBanner theme={bannerTheme} />
+      {content}
+    </>
+  );
 }
 
 export default App;

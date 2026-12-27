@@ -1,6 +1,7 @@
 import { ArrowUpRight } from "lucide-react";
 import { useEffect } from "react";
 import { getLoginUrl, isLoggedIn } from "@/lib/api";
+import { beginLoginRedirect } from "@/lib/serverStatus";
 import { QuillMark } from "@/components/QuillMark";
 import { SiteFooter } from "@/components/Footer";
 import "./LandingPage.css";
@@ -77,7 +78,7 @@ export function PolicyPage({ policy }: { policy: PolicyName }) {
 
   const enterQuill = () => {
     if (isLoggedIn()) window.location.href = "/dashboard";
-    else window.location.href = getLoginUrl();
+    else beginLoginRedirect(getLoginUrl());
   };
 
   return (

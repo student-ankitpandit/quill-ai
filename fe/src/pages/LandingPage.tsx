@@ -30,6 +30,7 @@ import {
   isLoggedIn,
   verifyRazorpayPayment,
 } from "@/lib/api";
+import { beginLoginRedirect } from "@/lib/serverStatus";
 import { SiteFooter } from "@/components/Footer";
 import { QuillMark } from "@/components/QuillMark";
 import { RazorpayCheckout } from "@/components/RazorpayCheckout";
@@ -84,7 +85,7 @@ export function LandingPage() {
 
   const enterQuill = () => {
     if (isLoggedIn()) navigate({ page: "dashboard" });
-    else window.location.href = getLoginUrl();
+    else beginLoginRedirect(getLoginUrl());
   };
 
   const startPayment = async (plan: "basic" | "pro") => {

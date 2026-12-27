@@ -1,39 +1,11 @@
+import { API_BASE_URL } from "./config";
 import { navigate } from "./router";
+import {
+  noteRequestFailure,
+  noteRequestSuccess,
+} from "./serverStatus";
 
-const PRODUCTION_API_URL = "https://quill-c05l.onrender.com";
-const LOCAL_API_URL = "http://localhost:3001";
-const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
-
-function getApiBaseUrl(): string {
-  const hostname = typeof window === "undefined" ? "" : window.location.hostname;
-  const isLocal =
-    LOCAL_HOSTNAMES.has(hostname) || hostname.endsWith(".localhost");
-
-  // Localhost always targets the local API, even when a production URL is
-  // present in the developer's environment. Deployed builds may override the
-  // production default for preview/staging deployments.
-  if (isLocal) return LOCAL_API_URL;
-
-  const configuredUrl =
-    typeof process !== "undefined"
-      ? process.env.BUN_PUBLIC_API_URL?.trim()
-      : undefined;
-  if (!configuredUrl) return PRODUCTION_API_URL;
-
-  // A stale Vercel/Bun build variable must never make a public deployment
-  // send users to their own machine. Keep localhost API URLs local-only.
-  try {
-    const configured = new URL(configuredUrl);
-    const pointsToLocalhost =
-      LOCAL_HOSTNAMES.has(configured.hostname) ||
-      configured.hostname.endsWith(".localhost");
-    return (pointsToLocalhost ? PRODUCTION_API_URL : configured.origin).replace(/\/+$/, "");
-  } catch {
-    return PRODUCTION_API_URL;
-  }
-}
-
-export const API_BASE_URL = getApiBaseUrl();
+export { API_BASE_URL };
 const BACKEND_URL = API_BASE_URL;
 
 export type RazorpayOrder = {
@@ -131,21 +103,29 @@ export function logoutOnAuthError(status: number, errorMessage?: string) {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const res = await fetch(`${BACKEND_URL}${path}`, {
-    ...options,
-    headers: {
-      "Content-Type": "application/json",
-      ...authHeaders(),
-      ...(options.headers ?? {}),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${BACKEND_URL}${path}`, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders(),
+        ...(options.headers ?? {}),
+      },
+    });
+  } catch (error) {
+    noteRequestFailure(error);
+    throw error;
+  }
 
   if (!res.ok) {
+    noteRequestFailure(undefined, res.status);
     const body = await res.json().catch(() => ({ error: res.statusText }));
     logoutOnAuthError(res.status, body.error);
     throw new Error(body.error ?? `HTTP ${res.status}`);
   }
 
+  noteRequestSuccess();
   return res.json();
 }
 
@@ -556,16 +536,26 @@ export function getLoginUrl(installationId?: string): string {
 export async function exchangeAuthCode(
   code: string,
 ): Promise<{ token: string; installationId: string }> {
-  const res = await fetch(`${BACKEND_URL}/api/auth/exchange`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${BACKEND_URL}/api/auth/exchange`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code }),
+    });
+  } catch (error) {
+    noteRequestFailure(error);
+    throw error;
+  }
 
   const body = await res
     .json()
     .catch(() => ({ error: "Authentication failed" }));
-  if (!res.ok) throw new Error(body.error ?? "Authentication failed");
+  if (!res.ok) {
+    noteRequestFailure(undefined, res.status);
+    throw new Error(body.error ?? "Authentication failed");
+  }
+  noteRequestSuccess();
   return body;
 }
 
@@ -660,21 +650,30 @@ type InstallationResolution =
 let installationResolutionRequest: Promise<InstallationResolution> | null = null;
 
 async function requestInstallationResolution(): Promise<InstallationResolution> {
-  const res = await fetch(`${BACKEND_URL}/api/auth/installation`, {
-    headers: {
-      ...authHeaders(),
-    },
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${BACKEND_URL}/api/auth/installation`, {
+      headers: {
+        ...authHeaders(),
+      },
+    });
+  } catch (error) {
+    noteRequestFailure(error);
+    throw error;
+  }
 
   if (res.status === 401 || res.status === 403) {
+    noteRequestSuccess();
     const body = await res.json().catch(() => ({ error: undefined as string | undefined }));
     logoutOnAuthError(res.status, body.error);
     return { status: "unauthenticated" };
   }
   if (res.status >= 500 || res.status === 429) {
+    noteRequestFailure(undefined, res.status);
     throw new Error("GitHub connection could not be checked right now.");
   }
   if (!res.ok) return { status: "missing" };
+  noteRequestSuccess();
 
   const body = (await res.json().catch(() => ({}))) as {
     installationId?: string | null;
