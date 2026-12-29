@@ -1,5 +1,9 @@
 import { useSyncExternalStore } from "react";
-import { API_BASE_URL, IS_LOCAL_HOST } from "./config";
+import {
+  DIRECT_HEALTH_CHECK_URL,
+  HEALTH_CHECK_URL,
+  IS_LOCAL_HOST,
+} from "./config";
 
 export type ServerHealthState = "unknown" | "ready" | "starting" | "unreachable";
 
@@ -15,6 +19,7 @@ export interface ServerStatusSnapshot {
   pendingLoginUrl: string | null;
   isLocalHost: boolean;
   healthUrl: string;
+  likelyBlocked: boolean;
 }
 
 const LAST_HEALTHY_STORAGE_KEY = "quill_server_last_healthy_at";
@@ -37,8 +42,11 @@ const MAX_WAIT_MS = 60_000;
 const RECOVERED_BANNER_MS = 3_500;
 const RETRY_BASE_DELAY_MS = 1_500;
 const RETRY_MAX_DELAY_MS = 3_000;
+const BLOCKED_RETRY_DELAY_MS = 4_000;
+const FAST_FAIL_MS = 100;
+const BLOCKED_FAILURE_THRESHOLD = 3;
 
-const HEALTH_URL = `${API_BASE_URL}/health`;
+const HEALTH_URL = HEALTH_CHECK_URL;
 
 function readStoredLastHealthyAt(): number | null {
   if (typeof window === "undefined") return null;
@@ -129,10 +137,12 @@ let snapshot: ServerStatusSnapshot = {
   pendingLoginUrl: null,
   isLocalHost: IS_LOCAL_HOST,
   healthUrl: HEALTH_URL,
+  likelyBlocked: false,
 };
 
 const listeners = new Set<() => void>();
 let activeLoop: Promise<boolean> | null = null;
+let loopActive = false;
 let graceTimer: ReturnType<typeof setTimeout> | null = null;
 let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
 let recoveredTimer: ReturnType<typeof setTimeout> | null = null;
@@ -215,6 +225,7 @@ function markUnreachable(
     activeAbortController = null;
   }
   activeLoop = null;
+  loopActive = false;
   activeCheckStartedAt = null;
   if (broadcast) {
     writeStoredWakeState({
@@ -271,6 +282,7 @@ export function markServerHealthy(
     activeAbortController = null;
   }
   activeLoop = null;
+  loopActive = false;
   activeCheckStartedAt = null;
 
   clearRecoveredTimer();
@@ -284,6 +296,7 @@ export function markServerHealthy(
     dismissed: false,
     justRecovered: wasShowingIssue,
     pendingLoginUrl: null,
+    likelyBlocked: false,
   });
 
   if (wasShowingIssue) {
@@ -356,7 +369,7 @@ export function checkServerHealth(options: {
     return Promise.resolve(false);
   }
 
-  if (activeLoop) {
+  if (loopActive || activeLoop) {
     if (
       activeCheckStartedAt !== null &&
       Date.now() - activeCheckStartedAt >= MAX_WAIT_MS
@@ -391,7 +404,7 @@ export function checkServerHealth(options: {
         dismissed: false,
       });
     }
-    return activeLoop;
+    return activeLoop ?? Promise.resolve(false);
   }
 
   if (!options.force && snapshot.state === "ready" && !isServerLikelySleeping()) {
@@ -401,6 +414,7 @@ export function checkServerHealth(options: {
   clearRecoveredTimer();
   clearTimers();
 
+  loopActive = true;
   const currentToken = ++loopToken;
   const controller = new AbortController();
   activeAbortController = controller;
@@ -438,12 +452,14 @@ export function checkServerHealth(options: {
       attempt: 0,
       justRecovered: false,
       dismissed: false,
+      likelyBlocked: false,
     });
   } else {
     emit({
       justRecovered: false,
       dismissed: false,
       failedAt: null,
+      likelyBlocked: false,
       startedAt: snapshot.state === "starting" ? snapshot.startedAt : null,
     });
     graceTimer = setTimeout(() => {
@@ -469,6 +485,8 @@ export function checkServerHealth(options: {
   const loop = (async (): Promise<boolean> => {
     let attempt = 0;
     let delayMs = RETRY_BASE_DELAY_MS;
+    let useDirectUrl = HEALTH_URL === DIRECT_HEALTH_CHECK_URL;
+    let fastFailures = 0;
 
     while (currentToken === loopToken && !controller.signal.aborted) {
       attempt += 1;
@@ -482,25 +500,53 @@ export function checkServerHealth(options: {
         return false;
       }
 
+      const targetUrl = useDirectUrl ? DIRECT_HEALTH_CHECK_URL : HEALTH_URL;
+      const attemptStartedAt = Date.now();
+      let failedInstantly = false;
       const { signal, cleanup } = createAttemptSignal(
         controller.signal,
         Math.min(HEALTH_REQUEST_TIMEOUT_MS, remainingMs),
       );
       try {
-        const res = await fetch(HEALTH_URL, {
+        const res = await fetch(targetUrl, {
           method: "GET",
           cache: "no-store",
           signal,
         });
         cleanup();
         if (currentToken !== loopToken) return false;
-        if (res.ok) {
+        const contentType = res.headers.get("content-type") ?? "";
+        const isJsonHealth = res.ok && contentType.includes("application/json");
+        if (isJsonHealth) {
           markServerHealthy();
           return true;
         }
+        
+        if (!useDirectUrl && (res.status === 404 || (res.ok && !contentType.includes("application/json")))) {
+          useDirectUrl = true;
+          emit({ healthUrl: DIRECT_HEALTH_CHECK_URL });
+          continue;
+        }
+        fastFailures = 0;
       } catch {
         cleanup();
         if (currentToken !== loopToken) return false;
+        failedInstantly = Date.now() - attemptStartedAt < FAST_FAIL_MS;
+      }
+
+      if (failedInstantly) {
+        fastFailures += 1;
+        if (
+          !IS_LOCAL_HOST &&
+          fastFailures >= BLOCKED_FAILURE_THRESHOLD &&
+          (typeof navigator === "undefined" || navigator.onLine !== false) &&
+          !snapshot.likelyBlocked
+        ) {
+          emit({ likelyBlocked: true });
+        }
+      } else {
+        fastFailures = 0;
+        if (snapshot.likelyBlocked) emit({ likelyBlocked: false });
       }
 
       if (Date.now() - checkStartedAt >= MAX_WAIT_MS) {
@@ -525,7 +571,8 @@ export function checkServerHealth(options: {
         });
       }
 
-      await wait(delayMs, controller.signal);
+      const nextDelay = failedInstantly ? BLOCKED_RETRY_DELAY_MS : delayMs;
+      await wait(nextDelay, controller.signal);
       delayMs = Math.min(delayMs + 500, RETRY_MAX_DELAY_MS);
     }
 

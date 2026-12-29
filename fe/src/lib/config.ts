@@ -34,3 +34,8 @@ function resolveApiBaseUrl(): string {
 
 export const IS_LOCAL_HOST = isLocalBrowserHost();
 export const API_BASE_URL = resolveApiBaseUrl();
+export const HEALTH_CHECK_URL =
+  !IS_LOCAL_HOST && API_BASE_URL === PRODUCTION_API_URL
+    ? "/api/status"
+    : `${API_BASE_URL}/health`;
+export const DIRECT_HEALTH_CHECK_URL = `${API_BASE_URL}/health`;

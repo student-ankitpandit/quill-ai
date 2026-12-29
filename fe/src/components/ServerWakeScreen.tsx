@@ -113,11 +113,15 @@ export function ServerWakeScreen({
             : isUnreachable
               ? status.isLocalHost
                 ? `Could not reach ${status.healthUrl}. Start the backend server locally and retry.`
-                : "The backend hasn’t responded yet. It may still be waking up on Render or temporarily unavailable."
-              : "Hosted on Render’s free tier — it usually takes about a minute to start after inactivity. This page will open automatically once ready."}
+                : status.likelyBlocked
+                  ? "Your browser or an extension (such as Brave Shields, an ad blocker, or Requestly) appears to be blocking the health check. Disable it for this site or continue anyway."
+                  : "The backend hasn’t responded yet. It may still be waking up on Render or temporarily unavailable."
+              : status.likelyBlocked
+                ? "Your browser or an extension (such as Brave Shields, an ad blocker, or Requestly) may be blocking the server status check. You can continue while we keep checking."
+                : "Hosted on Render’s free tier — it usually takes about a minute to start after inactivity. This page will open automatically once ready."}
         </p>
 
-        <div className="server-wake-progress-wrap">
+        <div className="server-wake-progress-wrap"> 
           <div
             className="server-wake-track"
             role="progressbar"
@@ -138,24 +142,26 @@ export function ServerWakeScreen({
           </div>
         </div>
 
-        {!isReady && !isUnreachable && (
+        {!isReady && !isUnreachable && !status.likelyBlocked && (
           <p className="server-wake-note">
             Free-tier servers sleep after ~15 min of inactivity.
           </p>
         )}
 
-        {isUnreachable && (
+        {(isUnreachable || status.likelyBlocked) && (
           <div className="server-wake-actions">
+            {isUnreachable && (
+              <button
+                type="button"
+                className="server-wake-btn server-wake-btn-primary"
+                onClick={() => void checkServerHealth({ force: true, showImmediately: true, freshTimer: true })}
+              >
+                Retry
+              </button>
+            )}
             <button
               type="button"
-              className="server-wake-btn server-wake-btn-primary"
-              onClick={() => void checkServerHealth({ force: true, showImmediately: true, freshTimer: true })}
-            >
-              Retry
-            </button>
-            <button
-              type="button"
-              className="server-wake-btn"
+              className={`server-wake-btn${!isUnreachable ? " server-wake-btn-primary" : ""}`}
               onClick={skipInitialServerGate}
             >
               Continue anyway
